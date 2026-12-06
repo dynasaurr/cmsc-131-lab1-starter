@@ -130,8 +130,8 @@ share one. The commit history must agree with this table.
 | Subsystem | Owner |
 |---|---|
 | Decode path (`decode.asm`) | Nicole Ashley Dy |
-| Encode path (`encode.asm`) | |
-| Checksum and tests (`checksum.asm`, `tests/`) | |
+| Encode path (`encode.asm`) | Dan Guevara |
+| Checksum and tests (`checksum.asm`, `tests/`) | Francis Nikolai Arceo |
 
 ## Quirks and Issues
 
