@@ -39,30 +39,47 @@
 segment .text
         global  _ip_checksum
 _ip_checksum:
-        enter   0,0
+        enter   2,0
         pusha
 
-        ;
-        ; TODO: the checksum loop.
-        ;
-        ; The manual's recipe:
-        ;
-        ;   1. Treat the header as 16-bit big-endian words. Load each byte
-        ;      pair and recombine. Never load the pair as a single 16-bit
-        ;      value, which gives you the bytes reversed.
-        ;   2. Add each word to a 32-bit accumulator. Keep the carries. The
-        ;      fold below returns them to the sum.
-        ;   3. While the accumulator exceeds 16 bits, add its high half to
-        ;      its low half. This is the end-around carry. A large sum can
-        ;      need the fold twice.
-        ;   4. NOT the low 16 bits. That is the checksum.
-        ;
-        ; len is always even, since the driver calls this with 20. A loop
-        ; that consumes two bytes per iteration and stops on ecx == 0 is
-        ; enough. Leave the answer in ax when you return.
-        ;
+        ; esi walks through the header; ecx counts the remaining bytes.
+        ; ebx is the 32-bit accumulator, because it can hold carry bits.
+        mov     esi, [ebp+8]
+        mov     ecx, [ebp+12]
+        xor     ebx, ebx
+
+sum_words:
+        ; Build one 16-bit network-order word: high byte first, low byte
+        ; second. This avoids a native 16-bit load reversing the bytes.
+        movzx   eax, byte [esi]
+        shl     eax, 8
+        movzx   edx, byte [esi+1]
+        or      eax, edx
+
+        add     ebx, eax
+        add     esi, 2
+        sub     ecx, 2
+        jnz     sum_words
+
+        ; Fold the 32-bit sum until only 16 bits remain. Each pass moves
+        ; the carry (high 16 bits) into the low 16 bits. The loop handles
+        ; vectors that need more than one end-around carry.
+fold_sum:
+        mov     eax, ebx
+        mov     edx, eax
+        shr     edx, 16
+        and     eax, 0xFFFF
+        add     eax, edx
+        mov     ebx, eax
+        cmp     ebx, 0xFFFF
+        ja      fold_sum
+
+        ; One's complement the 16-bit sum. Save it in the enter frame
+        ; because popa restores eax and would otherwise erase the answer.
+        not     ax
+        mov     [ebp-2], ax
 
         popa
-        mov     eax, 0
+        movzx   eax, word [ebp-2]
         leave
         ret
