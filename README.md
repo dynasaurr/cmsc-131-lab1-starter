@@ -101,13 +101,46 @@ Keep each part short. Update it when the plan changes.
 
 ### Problem analysis
 
-What the tool must read, what it must write, and which field is the hard
-one. State the header layout in your own words.
+The tool reads a binary file holding a 20-byte IPv4 base header and must
+pull thirteen fields out of it, several of which do not align to byte
+boundaries. Byte 0 splits into two 4-bit fields (version, IHL); byte 1
+splits into a 6-bit DSCP and a 2-bit ECN; bytes 6-7 hold a 3-bit flags
+field above a 13-bit fragment offset that straddles the boundary between
+the two bytes. Every 16-bit field is big-endian on the wire while the CPU
+is little-endian, so multi-byte values are recombined byte by byte with
+shifts and masks - a single 16-bit load would hand back the bytes
+reversed. It writes the same layout back out from command-line values,
+and computes the one's complement header checksum: the complemented 16-bit
+sum of all ten words, with end-around carries folded until the sum fits,
+treating the checksum field itself as zero while encoding. The hard field
+is the fragment offset. No mask applied to one byte can extract or build
+it; bytes 6 and 7 must be combined into one word first.
 
 ### Solution architecture
 
-How the three routines split the work. Which registers each routine uses,
-and how the struct offsets in `driver.c` map to the fields.
+Three routines split the work, mirroring the three subsystems:
+
+- `decode_header` (`decode.asm`): `esi` walks the header, `edi` the field
+  struct. Nibble fields are shifted and masked from one loaded byte; 16-bit
+  fields go through the `LOAD16` macro, which builds the value high byte
+  first (it clobbers `edx`, which is caller-saved). The straddling word is
+  built once and yields both flags (top 3 bits) and fragment offset
+  (mask `0x1FFF`).
+- `encode_header` (`encode.asm`): `esi` walks the struct, `edi` the header.
+  Each field is masked to its width, shifted into position, and stored high
+  byte first for the big-endian fields. Bytes 10-11 are written as zero
+  before `_ip_checksum` runs over the finished header, and the returned
+  `ax` is stored back into bytes 10-11.
+- `ip_checksum` (`checksum.asm`): `esi` walks the header, `ecx` counts the
+  remaining bytes, `ebx` holds the 32-bit accumulator so carries survive.
+  The sum is folded until it fits 16 bits, complemented, and returned in
+  `ax`. The answer is kept at `[ebp-2]` across `popa`, which would
+  otherwise restore over `eax`.
+
+The struct offsets come from the table in `driver.c`: `version` +0,
+`ihl` +4, `dscp` +8, `ecn` +12, `total_length` +16, `identification` +20,
+`flags` +24, `fragment_offset` +28, `ttl` +32, `protocol` +36,
+`checksum` +40, `src` +44 (four bytes), `dst` +48 (four bytes).
 
 ### Timeline
 
@@ -116,10 +149,10 @@ who owns it.
 
 | Week | Goal | Owner |
 |---|---|---|
-| 1 | | |
-| 2 | | |
-| 3 | | |
-| 4 | Defense | |
+| 1 | Decode path (`decode.asm`): extract all thirteen fields | Nicole Ashley Dy |
+| 2 | Checksum and tests (`checksum.asm`): one's complement sum with carry folds | Francis Nikolai Arceo |
+| 3 | Encode path (`encode.asm`): rebuild the header and insert the checksum | Dan Guevara |
+| 4 | Defense | All |
 
 ## Subsystem Ownership
 
@@ -142,8 +175,26 @@ did about it.
 
 ### Known issues
 
-- 
+- None as of the latest commit: `make check` passes all seven checks, and
+  every valid fixture round-trips byte for byte.
 
 ### Quirks
 
-- 
+- `ip_checksum` must save its answer around `popa`. What happens: the
+  routine's `pusha`/`popa` pair restores `eax`, which would erase the
+  checksum before `ret`. What causes it: the answer lives in `ax`, a
+  register `popa` rewrites. What the group did: the `enter 2,0` frame
+  reserves a word, the result is stored at `[ebp-2]` before `popa`, and
+  reloaded with `movzx` after it.
+- `encode_header` keeps the header pointer in `edi` across its call to
+  `_ip_checksum`. What happens: the checksum bytes land at the right
+  offset with no pointer reload. What causes it: cdecl only permits the
+  callee to destroy `eax`, `ecx`, and `edx`; `edi` is callee-saved. What
+  the group did: relied on the convention and documented it in the comment
+  above the call.
+- The decode path never computes an expected checksum to compare. What
+  happens: `--decode` sums the header as it stands, stored checksum
+  included, and reports VALID when that sum is zero. What causes it:
+  one's complement arithmetic makes the sum zero exactly when the header
+  is intact, and the manual asks for that shortcut. What the group did:
+  implemented it as specified; `bad01.bin` exercises the non-zero case.
